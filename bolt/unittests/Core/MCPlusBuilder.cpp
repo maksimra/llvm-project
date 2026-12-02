@@ -137,7 +137,7 @@ protected:
 INSTANTIATE_TEST_SUITE_P(AArch64, MCPlusBuilderTester,
                          ::testing::Values(Triple::aarch64));
 
-TEST_P(MCPlusBuilderTester, DeferredInjectedBranchAddend) {
+TEST_P(MCPlusBuilderTester, DeferredInjectedBranch) {
   if (GetParam() != Triple::aarch64)
     GTEST_SKIP();
   const bool OldDeferred = opts::DoNotUseStubs;
@@ -148,13 +148,10 @@ TEST_P(MCPlusBuilderTester, DeferredInjectedBranchAddend) {
   BinaryFunction *BF = BC->createInjectedBinaryFunction("injected", false);
   BinaryBasicBlock *BB = BF->addBasicBlock();
   MCSymbol *External = BC->Ctx->getOrCreateSymbol("external");
-  BB->addInstruction(
-      MCInstBuilder(AArch64::TBZW)
-          .addReg(AArch64::W0)
-          .addImm(0)
-          .addExpr(MCBinaryExpr::createAdd(
-              MCSymbolRefExpr::create(External, *BC->Ctx),
-              MCConstantExpr::create(12, *BC->Ctx), *BC->Ctx)));
+  BB->addInstruction(MCInstBuilder(AArch64::TBZW)
+                         .addReg(AArch64::W0)
+                         .addImm(0)
+                         .addExpr(MCSymbolRefExpr::create(External, *BC->Ctx)));
   BB->addInstruction(MCInstBuilder(AArch64::RET).addReg(AArch64::LR));
   // Injected functions are absent from the input-address map used by
   // runOnEachFunction, but must still have their fragments planned.
@@ -191,7 +188,7 @@ TEST_P(MCPlusBuilderTester, DeferredInjectedBranchAddend) {
     for (const RelocationRef &Reloc : Section.relocations())
       if (Reloc.getType() == ELF::R_AARCH64_JUMP26) {
         FoundRelocation = true;
-        EXPECT_EQ(cantFail(ELFRelocationRef(Reloc).getAddend()), 12);
+        EXPECT_EQ(cantFail(ELFRelocationRef(Reloc).getAddend()), 0);
         EXPECT_EQ(cantFail(Reloc.getSymbol()->getName()), "external");
       }
   }

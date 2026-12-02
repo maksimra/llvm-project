@@ -39,6 +39,49 @@
 # LOCAL: ret
 # LOCAL-NEXT: {{0*}}[[#TRAMPOLINE]]: b {{.*}} <callee2>
 
+## The prefix changes the padding before the target of an internal branch in a
+## non-simple function. Reuse a reachable B to the same target.
+# RUN: llvm-mc -filetype=obj -triple=aarch64-unknown-linux -mattr=+cmpbr \
+# RUN:   %t/preserve-layout.s -o %t.preserve.o
+# RUN: ld.lld --emit-relocs -e preserve_layout %t.preserve.o -o %t.preserve
+# RUN: llvm-bolt %t.preserve -o %t.preserve.bolt --turn-off-stubs --lite=0 \
+# RUN:   --keep-nops --preserve-blocks-alignment --align-functions=4 \
+# RUN:   --pad-funcs-before=preserve_layout:4
+# RUN: llvm-objdump -d --no-show-raw-insn --mattr=+cmpbr \
+# RUN:   --disassemble-symbols=preserve_layout %t.preserve.bolt \
+# RUN:   | FileCheck %s --check-prefix=PRESERVE
+# PRESERVE-LABEL: [[#%x,START:]] <preserve_layout>:
+# PRESERVE-NEXT: mov x9, x0
+# PRESERVE-NEXT: cbgt x0, #0x0, 0x[[#START + 12]]
+# PRESERVE-NEXT: br x2
+# PRESERVE-NEXT: {{0*}}[[#START + 12]]: b 0x[[#START + 1052]]
+# PRESERVE: {{0*}}[[#START + 1052]]: ret
+
+## BOLT maps callee and callee+4 to distinct symbols. Reuse the B to
+## callee+4 for the matching CBZ and outline a separate B to callee.
+# RUN: llvm-mc -filetype=obj -triple=aarch64-unknown-linux %t/elf-addend.s \
+# RUN:   -o %t.addend.o
+# RUN: ld.lld --emit-relocs -e from_addend %t.addend.o -o %t.addend
+# RUN: llvm-readobj --relocations %t.addend \
+# RUN:   | FileCheck %s --check-prefix=ELF-ADDEND
+# ELF-ADDEND: R_AARCH64_CONDBR19 callee 0x4
+# ELF-ADDEND-NEXT: R_AARCH64_CONDBR19 callee 0x0
+# ELF-ADDEND-NEXT: R_AARCH64_JUMP26 callee 0x4
+# RUN: llvm-bolt %t.addend -o %t.addend.bolt --turn-off-stubs --lite=0 \
+# RUN:   --align-functions=4
+# RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=from_addend,callee \
+# RUN:   %t.addend.bolt | FileCheck %s --check-prefix=NORMALIZED
+# NORMALIZED-LABEL: [[#%x,FROM:]] <from_addend>:
+# NORMALIZED-NEXT: cbz w0, 0x[[#FROM + 12]]
+# NORMALIZED-NEXT: cbz w1, 0x[[#FROM + 20]]
+# NORMALIZED-NEXT: br x2
+# NORMALIZED-NEXT: {{0*}}[[#FROM + 12]]: b 0x[[#%x,SECONDARY:]]
+# NORMALIZED-NEXT: ret
+# NORMALIZED-NEXT: {{0*}}[[#FROM + 20]]: b 0x[[#SECONDARY - 4]]
+# NORMALIZED: {{0*}}[[#SECONDARY - 4]] <callee>:
+# NORMALIZED-NEXT: mov w0, #0x1
+# NORMALIZED-NEXT: {{0*}}[[#SECONDARY]]: ret
+
 # RUN: llvm-mc -filetype=obj -triple=aarch64-unknown-linux %t/split.s -o %t.split.o
 # RUN: ld.lld --emit-relocs -e foo %t.split.o -o %t.split
 # RUN: llvm-bolt %t.split -o %t.split.bolt --turn-off-stubs --lite=0 \
@@ -132,6 +175,42 @@ nonsimple:
 callee2:
   ret
 .size callee2, .-callee2
+
+#--- preserve-layout.s
+.text
+.globl preserve_layout
+.type preserve_layout, %function
+preserve_layout:
+  mov x9, x0
+  cbgt x0, #0, .Ltarget
+  br x2
+  b .Ltarget
+  .rept 252
+  nop
+  .endr
+.Ltarget:
+  ret
+.size preserve_layout, .-preserve_layout
+.reloc 0, R_AARCH64_NONE
+
+#--- elf-addend.s
+.text
+.globl from_addend
+.type from_addend, %function
+from_addend:
+  cbz w0, callee + 4
+  cbz w1, callee
+  br x2
+  b callee + 4
+  ret
+.size from_addend, .-from_addend
+
+.globl callee
+.type callee, %function
+callee:
+  mov w0, #1
+  ret
+.size callee, .-callee
 
 #--- split.s
 .text

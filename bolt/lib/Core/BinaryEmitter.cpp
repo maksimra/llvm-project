@@ -22,6 +22,7 @@
 #include "bolt/Utils/Utils.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/DebugInfo/DWARF/DWARFCompileUnit.h"
+#include "llvm/MC/MCExpr.h"
 #include "llvm/MC/MCSection.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/Support/CommandLine.h"
@@ -253,10 +254,8 @@ class LocalBranchRelaxation {
   const FunctionFragment &FF;
   const MCInst &Jump;
 
-  // Target symbol + Addend
-  using Target = std::pair<const MCSymbol *, int64_t>;
   // Same target and same preceding CFI directive: no CFI change between sites.
-  using TrampolineKey = std::pair<Target, const MCInst *>;
+  using TrampolineKey = std::pair<const MCSymbol *, const MCInst *>;
 
   enum Form {
     Original, // Emit the branch unchanged.
@@ -301,14 +300,20 @@ class LocalBranchRelaxation {
   // Destination of that guard, immediately after the end trampolines.
   MCSymbol *End = nullptr;
 
-  Target target(const MCInst &Inst) const {
-    return {BC.MIB->getTargetSymbol(Inst), BC.MIB->getTargetAddend(Inst)};
+  static const MCOperand &targetOperand(const MCInst &Inst) {
+    const unsigned NumOperands = MCPlus::getNumPrimeOperands(Inst);
+    assert(NumOperands && "expected a branch target operand");
+    return Inst.getOperand(NumOperands - 1);
+  }
+
+  static const MCSymbol *target(const MCInst &Inst) {
+    return &cast<MCSymbolRefExpr>(targetOperand(Inst).getExpr())->getSymbol();
   }
 
   /// Create an unconditional branch to the original branch target.
   MCInst jump(const MCInst &Inst) const {
     MCInst B = Jump;
-    B.getOperand(0) = Inst.getOperand(MCPlus::getNumPrimeOperands(Inst) - 1);
+    B.getOperand(0) = targetOperand(Inst);
     return B;
   }
 
@@ -335,7 +340,7 @@ class LocalBranchRelaxation {
   };
 
   // A paired B emits the original conditional's target after a swap.
-  Target actualTarget(const MCInst *Inst) const {
+  const MCSymbol *actualTarget(const MCInst *Inst) const {
     const BranchForm F = Forms.lookup(Inst);
     if (F.Kind == Swap &&
         BC.MII->get(Inst->getOpcode()).isUnconditionalBranch())
@@ -355,6 +360,7 @@ class LocalBranchRelaxation {
           if (Initial) {
             if (const auto *C = BF.getCFIFor(Inst)) {
               Info.LastCFI = &Inst;
+              // Injected functions can reach emission without finalizeCFIState.
               Info.HasOpaqueCFI |=
                   C->getOperation() == MCCFIInstruction::OpEscape ||
                   C->getOperation() == MCCFIInstruction::OpRememberState ||
@@ -370,16 +376,19 @@ class LocalBranchRelaxation {
           Info.BranchOffsets[&Inst] = Offset;
           if (!Initial)
             return;
+          [[maybe_unused]] const MCOperand &Op = targetOperand(Inst);
+          assert(Op.isExpr() &&
+                 isa_and_present<MCSymbolRefExpr>(Op.getExpr()) &&
+                 cast<MCSymbolRefExpr>(Op.getExpr())->getSpecifier() == 0 &&
+                 "expected a plain symbol reference as the branch target");
           Info.CFIBefore[&Inst] = Info.LastCFI;
           if (BC.MIB->isConditionalBranch(Inst)) {
             Info.Branches.emplace_back(&BB, &Inst);
             if (HasArgs)
               ArgsSizes[&Inst] = ArgsSize;
-            const Target Destination = target(Inst);
-            const auto *TargetBB = BF.getBasicBlockForLabel(Destination.first);
+            const auto *TargetBB = BF.getBasicBlockForLabel(target(Inst));
             Info.AllTargetsLocal &=
-                TargetBB && !Destination.second &&
-                TargetBB->getFragmentNum() == FF.getFragmentNum();
+                TargetBB && TargetBB->getFragmentNum() == FF.getFragmentNum();
             Info.MinBranchBits = std::min<unsigned>(
                 Info.MinBranchBits, BC.MIB->getPCRelEncodingSize(Inst));
           }
@@ -390,10 +399,8 @@ class LocalBranchRelaxation {
     // A pair swap can change a B's destination even when no instruction grows.
     Info.BodyTrampolines.clear();
     auto Register = [&](const MCInst *Inst) {
-      const Target Destination = actualTarget(Inst);
-      if (Destination.first)
-        Info.BodyTrampolines.try_emplace(
-            TrampolineKey{Destination, Info.CFIBefore.lookup(Inst)}, Inst);
+      Info.BodyTrampolines.try_emplace(
+          TrampolineKey{actualTarget(Inst), Info.CFIBefore.lookup(Inst)}, Inst);
     };
     for (const BinaryBasicBlock *BB : FF) {
       const MCInst *B = BB->getLastNonPseudoInstr();
@@ -432,22 +439,23 @@ class LocalBranchRelaxation {
     return Offset;
   }
 
-  bool isInRange(const MCInst &Inst, const FragmentInfo &Info, uint64_t Offset,
-                 int64_t Addend = 0) const {
-    const uint64_t Delta =
-        Offset + uint64_t(Addend) - Info.BranchOffsets.lookup(&Inst);
+  bool isInRange(const MCInst &Inst, const FragmentInfo &Info,
+                 uint64_t Offset) const {
+    const uint64_t Delta = Offset - Info.BranchOffsets.lookup(&Inst);
     return !(Delta & 3) && isIntN(BC.MIB->getPCRelEncodingSize(Inst), Delta);
   }
 
   bool isInRange(const MCInst &Inst, const FragmentInfo &Info,
-                 Target Destination) const {
-    const auto *BB = BF.getBasicBlockForLabel(Destination.first);
-    return BB && Info.BlockOffsets.count(BB) &&
-           isInRange(Inst, Info, Info.BlockOffsets.lookup(BB),
-                     Destination.second);
+                 const MCSymbol *Destination) const {
+    const auto *BB = BF.getBasicBlockForLabel(Destination);
+    if (!BB)
+      return false;
+    // Only blocks in this fragment have offsets in this layout.
+    const auto It = Info.BlockOffsets.find(BB);
+    return It != Info.BlockOffsets.end() && isInRange(Inst, Info, It->second);
   }
 
-  bool tryReuseTrampoline(const MCInst &Inst, const Target &Destination,
+  bool tryReuseTrampoline(const MCInst &Inst, const MCSymbol *Destination,
                           const FragmentInfo &Info) {
     const TrampolineKey K{Destination, Info.CFIBefore.lookup(&Inst)};
     for (const MCInst *B : {Info.BodyTrampolines.lookup(K),
@@ -463,12 +471,11 @@ class LocalBranchRelaxation {
   }
 
   bool tryOutlineBranch(const BinaryBasicBlock &BB, const MCInst &Inst,
-                        const Target &Destination, FragmentInfo &Info) {
+                        const MCSymbol *Destination, FragmentInfo &Info) {
     // Outline only known zero-count edges unless the layout must be preserved.
     BinaryBasicBlock::BinaryBranchInfo Edge;
-    const bool Cold =
-        BF.hasValidProfile() && BB.hasProfile() && !Destination.second &&
-        BB.getSuccessor(Destination.first, Edge) && Edge.Count == 0;
+    const bool Cold = BF.hasValidProfile() && BB.hasProfile() &&
+                      BB.getSuccessor(Destination, Edge) && Edge.Count == 0;
     // Fixed-size patches cannot grow.
     if (BF.isPatch())
       return false;
@@ -498,14 +505,15 @@ class LocalBranchRelaxation {
       return false;
     EndTrampolines.insert(EndTrampolines.begin() + Index, &Inst);
     Labels[&Inst].AtEnd = true;
-    if (Destination.first)
-      Info.SharedEndTrampolines[K] = &Inst;
+    Info.SharedEndTrampolines[K] = &Inst;
     Forms[&Inst] = {Redirect, &Inst};
     return true;
   }
 
   bool trySwapBranchPair(const BinaryBasicBlock &BB, const MCInst &Inst,
                          const FragmentInfo &Info) {
+    // Swapping changes the second branch's target. In non-simple functions
+    // and in-place patches, the CFG may miss an entry at that instruction.
     if (Info.PreserveLayout || !BC.MIB->isReversibleBranch(Inst))
       return false;
 
@@ -534,11 +542,7 @@ class LocalBranchRelaxation {
       const BranchForm F = Forms.lookup(&Inst);
       if (F.Kind == Inline)
         continue;
-      const Target Destination = target(Inst);
-      const BinaryBasicBlock *TargetBB =
-          BF.getBasicBlockForLabel(Destination.first);
-      if (TargetBB && Info.PreserveLayout && !Destination.second)
-        continue;
+      const MCSymbol *Destination = target(Inst);
       if (F.Kind == Original && isInRange(Inst, Info, Destination))
         continue;
 
@@ -567,7 +571,7 @@ class LocalBranchRelaxation {
       LayoutChanged = true;
       // Register the inline B for reuse unless the source
       // already identifies an end trampoline.
-      if (Destination.first && !Labels.lookup(&Inst).AtEnd)
+      if (!Labels.lookup(&Inst).AtEnd)
         Info.BodyTrampolines.try_emplace(
             TrampolineKey{Destination, Info.CFIBefore.lookup(&Inst)}, &Inst);
       PlanChanged = true;

@@ -9,7 +9,7 @@ The late algorithm follows `LongJmpPass::relaxLocalBranches`:
 1. Lay out the fragment, accounting for MC alignment budgets and body prefixes.
 2. Register terminal B instructions and B's introduced by earlier expansion as
    reusable trampolines.
-3. For a far conditional, first reuse a reachable B to the same symbol/addend.
+3. For a far conditional, first reuse a reachable B to the same symbol.
 4. For a zero-count taken edge, try a shared end-of-fragment trampoline.
 5. Otherwise expand inline, preserving flags for irreversible CMPBR predicates.
 6. Repeat until the selected branches fit, recomputing the full layout only
@@ -47,8 +47,11 @@ allocates expressions or symbols in the shared MCContext.
 
 The conditional/B pair optimization additionally uses `B.!cond near; B far`
 when near fits the short encoding. A failed reuse or pair choice is rechecked
-and falls back to inline expansion. Targets use the existing MCPlusBuilder
-symbol/addend helpers; expansion preserves the original target operand.
+and falls back to inline expansion. Each direct branch, including branches in
+injected functions, must target a plain symbol reference. The first layout
+walk asserts this contract. When disassembling an ELF branch, BOLT resolves the
+target address, including any input addend, and references a symbol at that
+address.
 
 With debug updates enabled, emission records each input block's source extent
 before alignment padding and tail trampolines. A regenerated B can use the
@@ -62,8 +65,8 @@ patches cannot acquire extra instructions.
 
 InstructionLowering preserves successor vectors and counts but removes tail-call
 annotations. Cold-edge decisions therefore require a valid function profile,
-a matching successor and zero addend. Normalized zero counts alone are not
-profile evidence. External lowered tail calls do not provide such an edge.
+a matching successor and a zero edge count. Normalized zero counts alone are
+not profile evidence. External lowered tail calls do not provide such an edge.
 
 Parallelism uses the existing BOLT runOnEachFunction scheduler. Each function's
 fragments are processed independently; injected functions are included through
