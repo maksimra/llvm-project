@@ -50,9 +50,10 @@ when near fits the short encoding. A failed reuse or pair choice is rechecked
 and falls back to inline expansion. Targets use the existing MCPlusBuilder
 symbol/addend helpers; expansion preserves the original target operand.
 
-With debug updates enabled, the final instruction walk records block-relative
-ends for DWARF ranges. A B added for a displaced fall-through is excluded.
-A replacement for an input branch retains its input offset.
+With debug updates enabled, emission records each input block's source extent
+before alignment padding and tail trampolines. A regenerated B can use the
+original terminal branch's input offset. A B added for a displaced fall-through
+sits outside the source range.
 
 Trampoline reuse requires the same preceding CFI directive at both sites.
 End trampolines explicitly restore GNU_args_size. Opaque CFI and differing

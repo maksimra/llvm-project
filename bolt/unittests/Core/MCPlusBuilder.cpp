@@ -514,7 +514,7 @@ TEST_P(MCPlusBuilderTester, DeferredPatchCannotGrow) {
           std::vector<const MDNode *> &) { Error = D.getMessage().str(); });
   emitBinaryContext(*Streamer, *BC, "", /*RelaxBranches=*/true);
   EXPECT_TRUE(BC->Ctx->hadError());
-  EXPECT_NE(Error.find("fixed-size patch cannot grow"), std::string::npos);
+  EXPECT_EQ(Error, "cannot relax conditional branch in function patch");
   EXPECT_FALSE(BF->isEmitted());
 }
 

@@ -309,6 +309,14 @@ private:
   /// function is done.
   SparseBitVector<> DebugScopeBoundaryOffsets;
 
+  /// Relate an input block's terminal branch to its source range after
+  /// emission.
+  struct DebugBlock {
+    std::optional<uint32_t> InputBranchOffset;
+    std::optional<uint32_t> OutputSize;
+  };
+  DenseMap<const BinaryBasicBlock *, DebugBlock> DebugBlocks;
+
   /// A set of local and global symbols corresponding to secondary entry points.
   /// Each additional function entry point has a corresponding entry in the map.
   /// The key is a local symbol corresponding to a basic block and the value
@@ -1392,6 +1400,16 @@ public:
   /// of this functions.
   const DenseSet<uint64_t> &getInternalRefDataRelocations() const {
     return InternalRefDataRelocations;
+  }
+
+  /// Original terminal branch, if one is tracked for address translation.
+  std::optional<uint32_t>
+  getInputBranchOffset(const BinaryBasicBlock &BB) const {
+    return DebugBlocks.lookup(&BB).InputBranchOffset;
+  }
+
+  void setDebugSize(const BinaryBasicBlock &BB, uint32_t Size) {
+    DebugBlocks[&BB].OutputSize = Size;
   }
 
   /// Add function-relative \p Offset as a DWARF lexical-scope boundary.

@@ -2452,6 +2452,9 @@ Error BinaryFunction::buildCFG(MCPlusBuilder::AllocatorIdTy AllocatorId) {
   // Add fall-through branches.
   PrevBB = nullptr;
   bool IsPrevFT = false; // Is previous block a fall-through.
+  const bool TrackDebugBranches = opts::UpdateDebugSections &&
+                                  opts::DoNotUseStubs && BC.isAArch64() &&
+                                  BC.isELF() && !isPatch();
   for (BinaryBasicBlock *BB : BasicBlocks) {
     if (IsPrevFT)
       PrevBB->addSuccessor(BB);
@@ -2465,6 +2468,12 @@ Error BinaryFunction::buildCFG(MCPlusBuilder::AllocatorIdTy AllocatorId) {
     MCInst *LastInstr = BB->getLastNonPseudoInstr();
     assert(LastInstr &&
            "should have non-pseudo instruction in non-empty block");
+
+    // Keep the source of the terminal branch even if it becomes a fall-through.
+    if (TrackDebugBranches && BB->succ_size() &&
+        (MIB->isUnconditionalBranch(*LastInstr) ||
+         MIB->isConditionalBranch(*LastInstr)))
+      DebugBlocks[BB].InputBranchOffset = MIB->getOffset(*LastInstr);
 
     if (BB->succ_size() == 0) {
       // Since there's no existing successors, we know the last instruction is
@@ -3639,8 +3648,6 @@ void BinaryFunction::fixBranches(const BranchLivenessInfo *BLI) {
   auto &MIB = BC.MIB;
   MCContext *Ctx = BC.Ctx.get();
 
-  const bool KeepOffsets = opts::UpdateDebugSections && opts::DoNotUseStubs &&
-                           BC.isAArch64() && BC.isELF() && !isPatch();
   for (auto BBI = Layout.block_begin(), BBE = Layout.block_end(); BBI != BBE;
        ++BBI) {
     BinaryBasicBlock *BB = *BBI;
@@ -3651,21 +3658,9 @@ void BinaryFunction::fixBranches(const BranchLivenessInfo *BLI) {
     if (!BB->analyzeBranch(TBB, FBB, CondBranch, UncondBranch))
       continue;
 
-    auto rememberBranch = [&](const MCInst *Branch) {
-      if (KeepOffsets && Branch)
-        if (auto Offset = MIB->getOffset(*Branch))
-          BB->getOrCreateTranslation().BranchOffset = *Offset;
-    };
-    auto addBranch = [&](const BinaryBasicBlock *Target) {
-      BB->addBranchInstruction(Target);
-      if (KeepOffsets && BB->Translation &&
-          BB->Translation->BranchOffset != BinaryBasicBlock::INVALID_OFFSET)
-        MIB->setOffset(BB->back(), BB->Translation->BranchOffset);
-    };
-    if (UncondBranch) {
-      rememberBranch(UncondBranch);
+    // We will create unconditional branch with correct destination if needed.
+    if (UncondBranch)
       BB->eraseInstruction(BB->findInstruction(UncondBranch));
-    }
 
     // Basic block that follows the current one in the final layout.
     const BinaryBasicBlock *const NextBB =
@@ -3676,14 +3671,11 @@ void BinaryFunction::fixBranches(const BranchLivenessInfo *BLI) {
       // falls-through into the next function - hence the block will have only
       // one valid successor. Since behaviour is undefined - we replace
       // the conditional branch with an unconditional if required.
-      if (CondBranch) {
-        if (!UncondBranch)
-          rememberBranch(CondBranch);
+      if (CondBranch)
         BB->eraseInstruction(BB->findInstruction(CondBranch));
-      }
       if (BB->getSuccessor() == NextBB)
         continue;
-      addBranch(BB->getSuccessor());
+      BB->addBranchInstruction(BB->getSuccessor());
     } else if (BB->succ_size() == 2) {
       assert(CondBranch && "conditional branch expected");
       const BinaryBasicBlock *TSuccessor = BB->getConditionalSuccessor(true);
@@ -3701,11 +3693,9 @@ void BinaryFunction::fixBranches(const BranchLivenessInfo *BLI) {
           continue;
         }
 
-        if (!UncondBranch)
-          rememberBranch(CondBranch);
         BB->removeDuplicateConditionalSuccessor(CondBranch);
         if (TSuccessor != NextBB)
-          addBranch(TSuccessor);
+          BB->addBranchInstruction(TSuccessor);
         continue;
       }
 
@@ -3757,7 +3747,7 @@ void BinaryFunction::fixBranches(const BranchLivenessInfo *BLI) {
           swapSuccessors();
       }
 
-      addBranch(FSuccessor);
+      BB->addBranchInstruction(FSuccessor);
     }
     // Cases where the number of successors is 0 (block ends with a
     // terminator) or more than 2 (switch table) don't require branch
@@ -4737,6 +4727,10 @@ BinaryFunction::translateInputToOutputRange(DebugAddressRange InRange) const {
     if (!BB.getOutputAddressRange().first)
       continue;
 
+    uint64_t BlockEnd = BB.getOutputEndAddress();
+    if (auto Size = DebugBlocks.lookup(&BB).OutputSize)
+      BlockEnd = BB.getOutputStartAddress() + *Size;
+
     // Find output address for an instruction with an offset greater or equal
     // to /p Offset. The output address should fall within the same basic
     // block boundaries.
@@ -4751,14 +4745,14 @@ BinaryFunction::translateInputToOutputRange(DebugAddressRange InRange) const {
                 getAddress() + BB.getOffset() + Offset))
           return *OutAddr;
       const uint64_t OutAddress = BB.getOutputAddressRange().first + Offset;
-      return std::min(OutAddress, BB.getDebugEndAddress());
+      return std::min(OutAddress, BlockEnd);
     };
 
     uint64_t OutLowPC = BB.getOutputAddressRange().first;
     if (InputOffset > BB.getOffset())
       OutLowPC = translateBlockOffset(InputOffset - BB.getOffset());
 
-    uint64_t OutHighPC = BB.getDebugEndAddress();
+    uint64_t OutHighPC = BlockEnd;
     if (InputEndOffset < BB.getEndOffset()) {
       assert(InputEndOffset >= BB.getOffset());
       OutHighPC = translateBlockOffset(InputEndOffset - BB.getOffset());

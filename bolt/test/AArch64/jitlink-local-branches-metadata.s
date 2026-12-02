@@ -28,6 +28,17 @@
 # RUN: llvm-dwarfdump --verify %t.5.bolt | FileCheck %s --check-prefix=VERIFY
 # RUN: %python %p/Inputs/check-local-branches-lsda.py %t.5.bolt %t.5.dump
 
+## The call's input successor also moves with ordinary block reordering.
+# RUN: llvm-bolt %t.exe -o %t.regular --lite=0 --keep-nops \
+# RUN:   --reorder-blocks=reverse --update-debug-sections
+# RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=metadata \
+# RUN:   %t.regular > %t.regular.dump
+# RUN: llvm-dwarfdump --debug-info %t.regular >> %t.regular.dump
+# RUN: FileCheck %s --check-prefix=RETURN-PC --input-file=%t.regular.dump
+
+# RETURN-PC: [[#%x,BL:]]: bl 0x
+# RETURN-PC: DW_AT_call_return_pc (0x{{0*}}[[#BL + 4]])
+
 # VERIFY: No errors.
 
 # CHECK: [[#%x,START:]] <metadata>:

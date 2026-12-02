@@ -461,6 +461,13 @@ void BinaryBasicBlock::addBranchInstruction(const BinaryBasicBlock *Successor) {
   MCInst NewInst;
   std::unique_lock<llvm::sys::RWMutex> Lock(BC.CtxMutex);
   BC.MIB->createUncondBranch(NewInst, Successor->getLabel(), BC.Ctx.get());
+  if (auto Offset = Function->getInputBranchOffset(*this)) {
+    // A surviving conditional already owns its offset. Its new fall-through
+    // jump has no corresponding input instruction.
+    const MCInst *Last = getLastNonPseudoInstr();
+    if (!Last || BC.MIB->getOffset(*Last) != Offset)
+      BC.MIB->setOffset(NewInst, *Offset);
+  }
   Instructions.emplace_back(std::move(NewInst));
 }
 

@@ -107,9 +107,6 @@ end trampoline for a cold taken edge, otherwise expand inline. Exact MC block
 alignment and function prefixes are included in every iteration. A reversible
 `B.cond far; B near` pair uses `B.!cond near; B far` when near is reachable.
 
-When updating debug info, synthetic terminal Bs with local successors are split
-into separate BBs before planning, preserving instruction/CFI order and original
-BB alignment.
 Reuse requires no CFI change between source and trampoline. End trampolines
 remember source rows and restore them in reverse source order, including PAC state and
 explicit GNU_args_size. Opaque CFI disables outlining; fall-through continuations
@@ -119,10 +116,6 @@ a matching successor, rather than normalized zero counts without profile.
 
 See [the local-relaxation notes](DeferredLocalBranchRelaxation.md) for validation
 and the interpretation of the supplied Clang measurements.
-
-Synthetic branch BBs have no input range. Existing debug-range and location-list
-translation uses the original BB's end to exclude these branches; no additional
-instruction-end mapping or temporary section is needed.
 
 ## Existing per-function sections
 

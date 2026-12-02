@@ -166,10 +166,21 @@ void emitBlockPadding(MCStreamer &Streamer, BinaryContext &BC,
   Streamer.emitBytes(Nops);
 }
 
-uint64_t getBlockPadding(const BinaryBasicBlock &BB, uint64_t Offset) {
-  const uint64_t Padding = offsetToAlignment(Offset, BB.getAlign());
-  const uint32_t Budget = BB.getAlignmentMaxBytes();
-  return Budget && Padding > Budget ? 0 : Padding;
+void recordDebugSize(BinaryBasicBlock &BB, BinaryContext &BC, uint64_t Size) {
+  if (BB.getInputOffset() == BinaryBasicBlock::INVALID_OFFSET)
+    return;
+
+  // Exclude branches inserted to preserve fall-through from DWARF ranges.
+  const MCInst *Last = BB.getLastNonPseudoInstr();
+  if (Last && BC.MIB->isUnconditionalBranch(*Last) &&
+      !BC.MIB->getOffset(*Last)) {
+    const MCSymbol *Target = BC.MIB->getTargetSymbol(*Last);
+    if (Target && BB.getSuccessor(Target))
+      Size -= BC.MII->get(Last->getOpcode()).getSize();
+  }
+  // Record the DWARF range explicitly when the next block's label
+  // cannot be used to determine the end of the source code.
+  BB.getFunction()->setDebugSize(BB, Size);
 }
 
 /// Share layout between local branch relaxation and code emission.
@@ -182,15 +193,15 @@ uint64_t layoutFunctionFragment(const FunctionFragment &FF, BinaryContext &BC,
                                 BlockCallback &&BeginBlock,
                                 InstructionCallback &&BeginInstruction) {
   assert((Streamer || Relaxation) && "layout requires local relaxation");
+  // Track fragment offsets only when relaxing local branches.
   uint64_t Offset = Relaxation ? Relaxation->getBodyOffset() : 0;
   const bool AlignBlocks = BC.AlignBlocks || BC.PreserveBlocksAlignment;
-  const bool TrackDebugSize =
-      Relaxation && Streamer && !EmitCodeOnly && opts::UpdateDebugSections;
-  for (auto It = FF.begin(), End = FF.end(); It != End; ++It) {
-    BinaryBasicBlock *BB = *It;
+  for (BinaryBasicBlock *BB : FF) {
     if (AlignBlocks && BB->getAlignment() > 1) {
       if (Relaxation) {
-        const uint64_t Padding = getBlockPadding(*BB, Offset);
+        uint64_t Padding = offsetToAlignment(Offset, BB->getAlign());
+        if (BB->getAlignmentMaxBytes() && Padding > BB->getAlignmentMaxBytes())
+          Padding = 0;
         Offset += Padding;
         if (Streamer)
           emitBlockPadding(*Streamer, BC, *BB, Padding);
@@ -210,24 +221,8 @@ uint64_t layoutFunctionFragment(const FunctionFragment &FF, BinaryContext &BC,
       else
         emitInstruction(BC, Inst, Streamer);
     }
-    if (!TrackDebugSize ||
-        BB->getInputOffset() == BinaryBasicBlock::INVALID_OFFSET)
-      continue;
-
-    uint64_t DebugEnd = Offset;
-    // A B added for a displaced fall-through has no input instruction.
-    const MCInst *Last = BB->getLastNonPseudoInstr();
-    if (Last && BB->succ_size() &&
-        BC.MII->get(Last->getOpcode()).isUnconditionalBranch() &&
-        !BC.MIB->getOffset(*Last))
-      if (const MCSymbol *Target = BC.MIB->getTargetSymbol(*Last))
-        if (BB->getSuccessor(Target))
-          DebugEnd -= BC.MII->get(Last->getOpcode()).getSize();
-
-    const auto Next = std::next(It);
-    if (DebugEnd != Offset || Next == End ||
-        (AlignBlocks && getBlockPadding(**Next, Offset)))
-      BB->setDebugSize(DebugEnd - BlockStart);
+    if (Relaxation && Streamer && !EmitCodeOnly && opts::UpdateDebugSections)
+      recordDebugSize(*BB, BC, Offset - BlockStart);
   }
   if (Relaxation && Streamer)
     Relaxation->emitTrampolines(*Streamer);
@@ -258,36 +253,50 @@ class LocalBranchRelaxation {
   const FunctionFragment &FF;
   const MCInst &Jump;
 
+  // Target symbol + Addend
   using Target = std::pair<const MCSymbol *, int64_t>;
   // Same target and same preceding CFI directive: no CFI change between sites.
   using TrampolineKey = std::pair<Target, const MCInst *>;
 
-  enum Form { Original, Inline, Redirect, Swap };
+  enum Form {
+    Original, // Emit the branch unchanged.
+    Inline,   // Expand a conditional branch into a sequence with a B.
+    Redirect, // Retarget a conditional branch to a trampoline.
+    Swap      // Invert the condition and exchange the targets of a branch pair.
+  };
+
   struct BranchForm {
     Form Kind = Original;
-    // Redirect: source of the trampoline B. Swap: the other branch in the pair.
+    // If Redirect: source of the trampoline B.
+    // If Swap: the other branch in the pair.
     const MCInst *Other = nullptr;
   };
+
   DenseMap<const MCInst *, BranchForm> Forms;
   struct TrampolineLabel {
     MCSymbol *Symbol = nullptr;
     bool AtEnd = false;
   };
+
+  // Trampoline labels keyed by their source instruction,
+  // in insertion order for deterministic symbol creation.
   MapVector<const MCInst *, TrampolineLabel> Labels;
-  // In emission order (reverse source order), matching the CFI state stack.
+
+  // End-of-fragment trampoline sources in reverse instruction order
+  // to restore CFI states in LIFO order.
   SmallVector<const MCInst *, 0> EndTrampolines;
 
-  // GNU_args_size at original branches; restore_state does not restore it.
+  // GNU_args_size at original branches.
   DenseMap<const MCInst *, uint64_t> ArgsSizes;
 
   // Unrelaxable branch, reported later on the emission thread.
   const MCInst *Error = nullptr;
-  // Whether this fragment emits an FDE, allowing CFI snapshots.
   bool HasCFI = false;
   // Function prefix (--pad-funcs-before or/and --break-funcs option)
   const uint64_t BodyOffset;
-  // Whether end trampolines also need to restore GNU_args_size explicitly.
+  // Whether GNU_args_size requires explicit restoration.
   bool HasArgs = false;
+  // Whether execution can fall through the fragment body.
   bool FallThrough = false;
   // Destination of that guard, immediately after the end trampolines.
   MCSymbol *End = nullptr;
@@ -296,6 +305,7 @@ class LocalBranchRelaxation {
     return {BC.MIB->getTargetSymbol(Inst), BC.MIB->getTargetAddend(Inst)};
   }
 
+  /// Create an unconditional branch to the original branch target.
   MCInst jump(const MCInst &Inst) const {
     MCInst B = Jump;
     B.getOperand(0) = Inst.getOperand(MCPlus::getNumPrimeOperands(Inst) - 1);
@@ -454,22 +464,37 @@ class LocalBranchRelaxation {
 
   bool tryOutlineBranch(const BinaryBasicBlock &BB, const MCInst &Inst,
                         const Target &Destination, FragmentInfo &Info) {
-    // Lowering preserves saved edges/counts. Read a count only for a matching
-    // zero-addend local target and a valid profile.
+    // Outline only known zero-count edges unless the layout must be preserved.
     BinaryBasicBlock::BinaryBranchInfo Edge;
     const bool Cold =
         BF.hasValidProfile() && BB.hasProfile() && !Destination.second &&
         BB.getSuccessor(Destination.first, Edge) && Edge.Count == 0;
-    // A later fall-through must retain its original end CFI state.
-    if (BF.isPatch() || (!Cold && !Info.PreserveLayout) || Info.HasOpaqueCFI ||
-        (HasCFI && FallThrough && Info.CFIBefore.lookup(&Inst) != Info.LastCFI))
+    // Fixed-size patches cannot grow.
+    if (BF.isPatch())
+      return false;
+
+    // Outline non-cold edges only when body growth is forbidden.
+    if (!Cold && !Info.PreserveLayout)
+      return false;
+
+    // Avoid interfering with existing CFI state operations.
+    if (Info.HasOpaqueCFI)
+      return false;
+
+    // Restoring the trampoline's CFI must not change the end CFI state.
+    if (HasCFI && FallThrough &&
+        Info.CFIBefore.lookup(&Inst) != Info.LastCFI)
       return false;
 
     const TrampolineKey K{Destination, Info.CFIBefore.lookup(&Inst)};
-    // Reuse was already tried. Do not duplicate an unreachable end trampoline.
+    // Do not create duplicate end trampolines.
+    if (Info.SharedEndTrampolines.count(K))
+      return false;
+
     const size_t Index = endTrampolineIndex(&Inst, Info);
-    if (Info.SharedEndTrampolines.count(K) ||
-        !isInRange(Inst, Info, endTrampolineOffset(Index, Info)))
+
+    // Ensure the branch can reach the new trampoline.
+    if (!isInRange(Inst, Info, endTrampolineOffset(Index, Info)))
       return false;
     EndTrampolines.insert(EndTrampolines.begin() + Index, &Inst);
     Labels[&Inst].AtEnd = true;
@@ -489,7 +514,8 @@ class LocalBranchRelaxation {
         std::find_if(std::next(I), BB.end(),
                      [&](const MCInst &M) { return !BC.MIB->isPseudo(M); });
     const MCInst *Next = NextIt == BB.end() ? nullptr : &*NextIt;
-    // B.cond far; B near -> B.!cond near; B far, with the same CFI row.
+    // Swap adjacent branches only if they share the same CFI state
+    // and the conditional branch can reach the new target.
     if (!Next || Info.CFIBefore.lookup(Next) != Info.CFIBefore.lookup(&Inst) ||
         !BC.MII->get(Next->getOpcode()).isUnconditionalBranch())
       return false;
@@ -501,7 +527,7 @@ class LocalBranchRelaxation {
   }
 
   bool relaxBranches(FragmentInfo &Info, bool &LayoutChanged) {
-    // Growth changes reachability; swaps can invalidate users of an existing B.
+    // Recheck branch reachability and select relaxation forms.
     bool PlanChanged = false;
     for (const auto &[BB, InstPtr] : Info.Branches) {
       const MCInst &Inst = *InstPtr;
@@ -530,8 +556,7 @@ class LocalBranchRelaxation {
         continue;
       }
 
-      // Last resort: expand at the source under its original CFI row.
-      // Once inline, a branch never needs another range check.
+      // Fall back to inline expansion if body growth is allowed.
       if (Info.PreserveLayout) {
         Error = &Inst;
         return false;
@@ -540,6 +565,8 @@ class LocalBranchRelaxation {
         Forms.erase(F.Other);
       Forms[&Inst] = {Inline};
       LayoutChanged = true;
+      // Register the inline B for reuse unless the source
+      // already identifies an end trampoline.
       if (Destination.first && !Labels.lookup(&Inst).AtEnd)
         Info.BodyTrampolines.try_emplace(
             TrampolineKey{Destination, Info.CFIBefore.lookup(&Inst)}, &Inst);
@@ -564,8 +591,8 @@ public:
     FallThrough = fragmentMayFallThrough(FF, BC);
     updateLayout(Info, /*Initial=*/true);
 
-    // If the shortest encoding spans the whole body, no local branch can
-    // initiate growth. Addends disable this shortcut.
+    // Skip relaxation if all targets are local and the shortest
+    // branch range covers the entire fragment body.
     if (Info.AllTargetsLocal &&
         Info.CodeSize - BodyOffset < (uint64_t(1) << (Info.MinBranchBits - 1)))
       return;
@@ -584,10 +611,8 @@ public:
     if (Error) {
       BC.Ctx->reportError(
           Error->getLoc(),
-          Twine("cannot relax branch in function ") + BF.getPrintName() +
-              (BF.isPatch() ? ": fixed-size patch cannot grow for local branch "
-                              "relaxation"
-                            : ": end-of-function trampoline is out of reach"));
+          Twine("cannot relax conditional branch in function ") +
+              BF.getPrintName());
       return false;
     }
     // Allocate the labels on the emission thread.
@@ -598,7 +623,8 @@ public:
     return true;
   }
 
-  /// A null streamer selects and sizes exactly the same MCInsts as emission.
+  /// Emit an instruction according to its relaxation form.
+  /// With no streamer, return its emitted size.
   uint64_t emit(const MCInst &Inst, MCStreamer *S = nullptr) const {
     if (BC.MIB->isPseudo(Inst))
       return 0;
@@ -623,22 +649,19 @@ public:
     }
     if (F.Kind == Redirect)
       return emitInstruction(BC, Inst, S, Labels.lookup(F.Other).Symbol);
-    if (F.Kind != Inline)
+    if (F.Kind == Original)
       return emitInstruction(BC, Inst, S);
 
     MCSymbol *Next = S ? BC.Ctx->createTempSymbol("local_branch_end") : nullptr;
     if (BC.MIB->isReversibleBranch(Inst)) {
       for (const MCInst &B :
            BC.MIB->reverseBranchCondition(Inst, nullptr, nullptr))
-        Size += emitInstruction(
-            BC, B, S, BC.MII->get(B.getOpcode()).isBranch() ? Next : nullptr);
+        Size += emitInstruction(BC, B, S, Next);
     } else {
       MCSymbol *Taken =
           S ? BC.Ctx->createTempSymbol("local_branch_taken") : nullptr;
       Size += emitInstruction(BC, Inst, S, Taken);
-      MCInst Skip = jump(Inst);
-      Skip.setLoc(Inst.getLoc());
-      Size += emitInstruction(BC, Skip, S, Next);
+      Size += emitInstruction(BC, Jump, S, Next);
       if (S)
         S->emitLabel(Taken);
     }
@@ -677,9 +700,7 @@ private:
   BinaryContext &BC;
   bool RelaxBranches;
   MCInst LocalBranchJump;
-  // Per-fragment choices produced before emission and consumed by emitFunction.
-  // Keeping them here separates parallel selection from serial symbol/MC
-  // output.
+  // Per-fragment relaxation plans computed before emission.
   DenseMap<const FunctionFragment *, std::unique_ptr<LocalBranchRelaxation>>
       Relaxations;
 
@@ -1142,12 +1163,12 @@ void BinaryEmitter::emitFunctionBody(BinaryFunction &BF, FunctionFragment &FF,
 
         // Tag the original instruction start for BAT, probes and DWARF ranges.
         // Any instructions added by relaxation follow this label.
-        if (BF.requiresPreciseAddressMap() && BC.MIB->getOffset(Instr)) {
-          const uint32_t Offset = *BC.MIB->getOffset(Instr);
-          if (!InstrLabel)
-            InstrLabel = BC.Ctx->createTempSymbol();
-          BB.getLocSyms().emplace_back(Offset, InstrLabel);
-        }
+        if (BF.requiresPreciseAddressMap())
+          if (auto Offset = BC.MIB->getOffset(Instr)) {
+            if (!InstrLabel)
+              InstrLabel = BC.Ctx->createTempSymbol();
+            BB.getLocSyms().emplace_back(*Offset, InstrLabel);
+          }
         if (InstrLabel)
           Streamer.emitLabel(InstrLabel);
       });

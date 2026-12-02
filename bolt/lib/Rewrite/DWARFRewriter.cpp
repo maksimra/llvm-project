@@ -150,6 +150,19 @@ translateInputToOutputRanges(const BinaryFunction &BF,
   return MergedRanges;
 }
 
+static uint64_t translateCallSitePC(const BinaryContext &BC, uint64_t PC,
+                                    dwarf::Attribute Attr) {
+  // A return PC follows the call even when its input successor moves away.
+  constexpr unsigned AArch64CallSize = 4;
+  if (Attr == dwarf::DW_AT_call_return_pc && BC.isAArch64() &&
+      PC >= AArch64CallSize && BC.hasIOAddressMap())
+    if (auto Call = BC.getIOAddressMap().lookup(PC - AArch64CallSize))
+      return *Call + AArch64CallSize;
+  if (const auto *BF = BC.getBinaryFunctionContainingAddress(PC))
+    return BF->translateInputToOutputAddress(PC);
+  return PC;
+}
+
 /// Similar to translateInputToOutputRanges() but operates on location lists.
 static DebugLocationsVector
 translateInputToOutputLocationList(const BinaryFunction &BF,
@@ -1321,45 +1334,24 @@ void DWARFRewriter::updateUnitDebugInfo(
       break;
     }
     case dwarf::DW_TAG_call_site: {
-      auto patchPC = [&](DIE *Die, DIEValue &AttrVal, StringRef Entry) -> void {
-        std::optional<uint64_t> Address = getAsAddress(Unit, AttrVal);
+      for (dwarf::Attribute Attr :
+           {dwarf::DW_AT_call_pc, dwarf::DW_AT_call_return_pc}) {
+        DIEValue Value = Die->findAttribute(Attr);
+        if (!Value)
+          continue;
+        auto Address = getAsAddress(Unit, Value);
         if (!Address)
-          return;
-        uint64_t UpdatedAddress = *Address;
-        std::optional<uint64_t> Call;
-        constexpr uint64_t AArch64CallSize = 4;
-        // The input successor can move away from the call during layout.
-        if (AttrVal.getAttribute() == dwarf::DW_AT_call_return_pc &&
-            !BC.EmittedFragmentSections.empty() && BC.hasIOAddressMap() &&
-            *Address >= AArch64CallSize)
-          Call = BC.getIOAddressMap().lookup(*Address - AArch64CallSize);
-        if (Call)
-          UpdatedAddress = *Call + AArch64CallSize;
-        else if (const BinaryFunction *Function =
-                     BC.getBinaryFunctionContainingAddress(*Address))
-          UpdatedAddress = Function->translateInputToOutputAddress(*Address);
-
-        if (AttrVal.getForm() == dwarf::DW_FORM_addrx) {
-          const uint32_t Index =
-              AddressWriter.getIndexFromAddress(UpdatedAddress, Unit);
-          DIEBldr.replaceValue(Die, AttrVal.getAttribute(), AttrVal.getForm(),
-                               DIEInteger(Index));
-        } else if (AttrVal.getForm() == dwarf::DW_FORM_addr) {
-          DIEBldr.replaceValue(Die, AttrVal.getAttribute(), AttrVal.getForm(),
-                               DIEInteger(UpdatedAddress));
-        } else {
-          errs() << "BOLT-ERROR: unsupported form for " << Entry << "\n";
+          continue;
+        uint64_t PC = translateCallSitePC(BC, *Address, Attr);
+        if (Value.getForm() == dwarf::DW_FORM_addrx)
+          PC = AddressWriter.getIndexFromAddress(PC, Unit);
+        else if (Value.getForm() != dwarf::DW_FORM_addr) {
+          errs() << "BOLT-ERROR: unsupported form for "
+                 << dwarf::AttributeString(Attr) << '\n';
+          continue;
         }
-      };
-      DIEValue CallPcAttrVal = Die->findAttribute(dwarf::DW_AT_call_pc);
-      if (CallPcAttrVal)
-        patchPC(Die, CallPcAttrVal, "DW_AT_call_pc");
-
-      DIEValue CallRetPcAttrVal =
-          Die->findAttribute(dwarf::DW_AT_call_return_pc);
-      if (CallRetPcAttrVal)
-        patchPC(Die, CallRetPcAttrVal, "DW_AT_call_return_pc");
-
+        DIEBldr.replaceValue(Die, Attr, Value.getForm(), DIEInteger(PC));
+      }
       break;
     }
     default: {

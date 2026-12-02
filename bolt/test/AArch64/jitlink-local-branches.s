@@ -90,7 +90,7 @@
 # RUN: ld.lld --emit-relocs -e bad %t.bad.o -o %t.bad
 # RUN: not llvm-bolt %t.bad -o %t.bad.bolt --turn-off-stubs --lite=0 --keep-nops \
 # RUN:   2>&1 | FileCheck %s --check-prefix=ERROR
-# ERROR: error: cannot relax branch in function bad: end-of-function trampoline is out of reach
+# ERROR: error: cannot relax conditional branch in function bad
 # ERROR: BOLT-ERROR: Emission failed.
 
 #--- local.s

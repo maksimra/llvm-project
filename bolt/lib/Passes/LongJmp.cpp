@@ -91,8 +91,7 @@ static void prepareDeferredBTITargets(BinaryContext &BC) {
     for (const BinaryBasicBlock &BB : *BF)
       for (const MCInst &Inst : BB) {
         if ((!BC.MIB->isBranch(Inst) && !BC.MIB->isCall(Inst)) ||
-            BC.MIB->isIndirectBranch(Inst) || BC.MIB->isIndirectCall(Inst) ||
-            BC.MIB->getTargetAddend(Inst))
+            BC.MIB->isIndirectBranch(Inst) || BC.MIB->isIndirectCall(Inst))
           continue;
         if (auto *Target = BlocksBySymbol.lookup(BC.MIB->getTargetSymbol(Inst)))
           Targets.insert(Target);
