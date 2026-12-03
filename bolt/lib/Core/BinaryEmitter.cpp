@@ -317,11 +317,15 @@ class LocalBranchRelaxation {
     return B;
   }
 
+  struct BranchLocation {
+    uint64_t Offset;
+    // Last original CFI directive before the branch, or nullptr at entry.
+    const MCInst *CFIBefore;
+  };
+
   struct FragmentInfo {
     DenseMap<const BinaryBasicBlock *, uint64_t> BlockOffsets;
-    DenseMap<const MCInst *, uint64_t> BranchOffsets;
-    // Last original CFI directive before each branch, or nullptr at entry.
-    DenseMap<const MCInst *, const MCInst *> CFIBefore;
+    DenseMap<const MCInst *, BranchLocation> Locations;
     // Existing/inline B sites, rebuilt after branch-form changes.
     DenseMap<TrampolineKey, const MCInst *> BodyTrampolines;
     // End trampolines shared across sources and relaxation iterations.
@@ -373,15 +377,16 @@ class LocalBranchRelaxation {
           if (Desc.isPseudo() || !Desc.isBranch() ||
               BC.MIB->isIndirectBranch(Inst))
             return;
-          Info.BranchOffsets[&Inst] = Offset;
-          if (!Initial)
+          if (!Initial) {
+            Info.Locations.at(&Inst).Offset = Offset;
             return;
+          }
           [[maybe_unused]] const MCOperand &Op = targetOperand(Inst);
           assert(Op.isExpr() &&
                  isa_and_present<MCSymbolRefExpr>(Op.getExpr()) &&
                  cast<MCSymbolRefExpr>(Op.getExpr())->getSpecifier() == 0 &&
                  "expected a plain symbol reference as the branch target");
-          Info.CFIBefore[&Inst] = Info.LastCFI;
+          Info.Locations[&Inst] = {Offset, Info.LastCFI};
           if (BC.MIB->isConditionalBranch(Inst)) {
             Info.Branches.emplace_back(&BB, &Inst);
             if (HasArgs)
@@ -400,7 +405,8 @@ class LocalBranchRelaxation {
     Info.BodyTrampolines.clear();
     auto Register = [&](const MCInst *Inst) {
       Info.BodyTrampolines.try_emplace(
-          TrampolineKey{actualTarget(Inst), Info.CFIBefore.lookup(Inst)}, Inst);
+          TrampolineKey{actualTarget(Inst), Info.Locations.at(Inst).CFIBefore},
+          Inst);
     };
     for (const BinaryBasicBlock *BB : FF) {
       const MCInst *B = BB->getLastNonPseudoInstr();
@@ -415,9 +421,9 @@ class LocalBranchRelaxation {
   size_t endTrampolineIndex(const MCInst *Source,
                             const FragmentInfo &Info) const {
     const auto It =
-        llvm::lower_bound(EndTrampolines, Info.BranchOffsets.lookup(Source),
+        llvm::lower_bound(EndTrampolines, Info.Locations.at(Source).Offset,
                           [&](const MCInst *Other, uint64_t Offset) {
-                            return Info.BranchOffsets.lookup(Other) > Offset;
+                            return Info.Locations.at(Other).Offset > Offset;
                           });
     return It - EndTrampolines.begin();
   }
@@ -432,7 +438,7 @@ class LocalBranchRelaxation {
                             const FragmentInfo &Info) const {
     if (Labels.lookup(Source).AtEnd)
       return endTrampolineOffset(endTrampolineIndex(Source, Info), Info);
-    uint64_t Offset = Info.BranchOffsets.lookup(Source);
+    uint64_t Offset = Info.Locations.at(Source).Offset;
     // An inline expansion ends with the unconditional B.
     if (Forms.lookup(Source).Kind == Inline)
       Offset += emit(*Source) - BC.MII->get(Jump.getOpcode()).getSize();
@@ -441,7 +447,7 @@ class LocalBranchRelaxation {
 
   bool isInRange(const MCInst &Inst, const FragmentInfo &Info,
                  uint64_t Offset) const {
-    const uint64_t Delta = Offset - Info.BranchOffsets.lookup(&Inst);
+    const uint64_t Delta = Offset - Info.Locations.at(&Inst).Offset;
     return !(Delta & 3) && isIntN(BC.MIB->getPCRelEncodingSize(Inst), Delta);
   }
 
@@ -457,7 +463,7 @@ class LocalBranchRelaxation {
 
   bool tryReuseTrampoline(const MCInst &Inst, const MCSymbol *Destination,
                           const FragmentInfo &Info) {
-    const TrampolineKey K{Destination, Info.CFIBefore.lookup(&Inst)};
+    const TrampolineKey K{Destination, Info.Locations.at(&Inst).CFIBefore};
     for (const MCInst *B : {Info.BodyTrampolines.lookup(K),
                             Info.SharedEndTrampolines.lookup(K)}) {
       if (B && actualTarget(B) == Destination &&
@@ -489,11 +495,11 @@ class LocalBranchRelaxation {
       return false;
 
     // Restoring the trampoline's CFI must not change the end CFI state.
-    if (HasCFI && FallThrough &&
-        Info.CFIBefore.lookup(&Inst) != Info.LastCFI)
+    const MCInst *CFIBefore = Info.Locations.at(&Inst).CFIBefore;
+    if (HasCFI && FallThrough && CFIBefore != Info.LastCFI)
       return false;
 
-    const TrampolineKey K{Destination, Info.CFIBefore.lookup(&Inst)};
+    const TrampolineKey K{Destination, CFIBefore};
     // Do not create duplicate end trampolines.
     if (Info.SharedEndTrampolines.count(K))
       return false;
@@ -524,8 +530,8 @@ class LocalBranchRelaxation {
     const MCInst *Next = NextIt == BB.end() ? nullptr : &*NextIt;
     // Swap adjacent branches only if they share the same CFI state
     // and the conditional branch can reach the new target.
-    if (!Next || Info.CFIBefore.lookup(Next) != Info.CFIBefore.lookup(&Inst) ||
-        !BC.MII->get(Next->getOpcode()).isUnconditionalBranch())
+    if (!Next || !BC.MII->get(Next->getOpcode()).isUnconditionalBranch() ||
+        Info.Locations.at(Next).CFIBefore != Info.Locations.at(&Inst).CFIBefore)
       return false;
     if (!isInRange(Inst, Info, target(*Next)))
       return false;
@@ -573,7 +579,8 @@ class LocalBranchRelaxation {
       // already identifies an end trampoline.
       if (!Labels.lookup(&Inst).AtEnd)
         Info.BodyTrampolines.try_emplace(
-            TrampolineKey{Destination, Info.CFIBefore.lookup(&Inst)}, &Inst);
+            TrampolineKey{Destination, Info.Locations.at(&Inst).CFIBefore},
+            &Inst);
       PlanChanged = true;
     }
     return PlanChanged;
