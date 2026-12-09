@@ -252,12 +252,6 @@ struct JITLinkLinker::Context : jitlink::JITLinkContext {
           jitlink::createRelaxationPass_ELF_riscv());
     }
 
-    if (opts::VerifyBranch26Range && G.getTargetTriple().isAArch64()) {
-      Config.PreFixupPasses.push_back([this](auto &G) {
-        return verifyAArch64Branch26Range(Linker.BC, G);
-      });
-    }
-
     return Error::success();
   }
 
@@ -340,44 +334,6 @@ struct JITLinkLinker::Context : jitlink::JITLinkContext {
                        << " unused=" << StubRecords.size() - NumShortStubs
                        << " short-adrp=" << NumShortStubs << " long-mov=0"
                        << " shared=" << NumSharedStubs << '\n';
-
-    return Error::success();
-  }
-
-  Error verifyAArch64Branch26Range(BinaryContext &BC,
-                                   jitlink::LinkGraph &G) {
-    [[maybe_unused]] uint64_t Total = 0;
-    [[maybe_unused]] uint64_t OutOfRange = 0;
-    for (jitlink::Section &Section : G.sections()) {
-      for (jitlink::Block *Block : Section.blocks()) {
-        for (const jitlink::Edge &Edge : Block->edges()) {
-          if (Edge.getKind() != jitlink::aarch64::Branch26PCRel)
-            continue;
-
-          ++Total;
-          int64_t Displacement = Edge.getTarget().getAddress() -
-                                 Block->getFixupAddress(Edge) +
-                                 Edge.getAddend();
-          if (!isIntN(BC.MIB->getUncondBranchEncodingSize(), Displacement)) {
-            ++OutOfRange;
-            LLVM_DEBUG(dbgs() << "BOLT-DEBUG: branch is out of range\n"
-                              << "edge at 0x"
-                              << Twine::utohexstr(
-                                     Block->getFixupAddress(Edge).getValue())
-                              << " in " << Section.getName() << " targets 0x"
-                              << Twine::utohexstr(
-                                     Edge.getTarget().getAddress().getValue())
-                              << " and addend is "
-                              << Twine::utohexstr(Edge.getAddend()) << "\n");
-          }
-        }
-      }
-    }
-
-    LLVM_DEBUG(dbgs() << "BOLT-DEBUG: " << Total
-                      << " branches detected before fixups.\n";
-               dbgs() << "BOLT-DEBUG: " << OutOfRange
-                      << " branch destinations are unreachable.\n");
 
     return Error::success();
   }

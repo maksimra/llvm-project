@@ -109,11 +109,6 @@ cl::opt<bool>
                      cl::desc("generate code for binaries <128MB on AArch64"),
                      cl::init(false), cl::cat(BoltCategory));
 
-cl::opt<bool> VerifyBranch26Range(
-    "verify-branch26-range",
-    cl::desc("AArch64 Branch26 range veryfier"),
-    cl::init(false), cl::Hidden, cl::cat(BoltCategory));
-
 cl::opt<bool> DoNotUseStubs(
     "turn-off-stubs",
     cl::desc("don't relax inter-function branches and calls"),
