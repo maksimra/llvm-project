@@ -108,11 +108,12 @@ alignment and function prefixes are included in every iteration. A reversible
 `B.cond far; B near` pair uses `B.!cond near; B far` when near is reachable.
 
 Reuse requires no CFI change between source and trampoline. End trampolines
-remember source rows and restore them in reverse source order, including PAC state and
-explicit GNU_args_size. Opaque CFI disables outlining; fall-through continuations
-also require matching source/end rows. Non-simple functions retain their layout;
-fixed-size patches cannot grow. Cold-edge evidence requires a valid profile and
-a matching successor, rather than normalized zero counts without profile.
+remember source rows and restore them in reverse source order, including PAC
+state. GNU_args_size directives describe the original call sites. Opaque CFI
+disables outlining and fall-through continuations require matching source/end
+rows. Non-simple functions retain their layout and fixed-size patches cannot
+grow. Cold-edge evidence requires a valid profile and a matching successor with
+a zero edge count.
 
 See [the local-relaxation notes](DeferredLocalBranchRelaxation.md) for validation
 and the interpretation of the supplied Clang measurements.

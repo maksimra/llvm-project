@@ -59,9 +59,9 @@ original terminal branch's input offset. A B added for a displaced fall-through
 sits outside the source range.
 
 Trampoline reuse requires the same preceding CFI directive at both sites.
-End trampolines explicitly restore GNU_args_size. Opaque CFI and differing
-unwind rows at a fall-through continuation disable outlining. Fixed-footprint
-patches cannot acquire extra instructions.
+GNU_args_size directives describe the original call sites. Opaque CFI and
+differing unwind rows at a fall-through continuation disable outlining.
+Fixed-footprint patches cannot acquire extra instructions.
 
 InstructionLowering preserves successor vectors and counts but removes tail-call
 annotations. Cold-edge decisions therefore require a valid function profile,

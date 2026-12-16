@@ -285,16 +285,11 @@ class LocalBranchRelaxation {
   // to restore CFI states in LIFO order.
   SmallVector<const MCInst *, 0> EndTrampolines;
 
-  // GNU_args_size at original branches.
-  DenseMap<const MCInst *, uint64_t> ArgsSizes;
-
   // Unrelaxable branch, reported later on the emission thread.
   const MCInst *Error = nullptr;
   bool HasCFI = false;
   // Function prefix (--pad-funcs-before or/and --break-funcs option)
   const uint64_t BodyOffset;
-  // Whether GNU_args_size requires explicit restoration.
-  bool HasArgs = false;
   // Whether execution can fall through the fragment body.
   bool FallThrough = false;
   // Destination of that guard, immediately after the end trampolines.
@@ -354,7 +349,6 @@ class LocalBranchRelaxation {
 
   /// Collect branch/CFI information once; subsequent walks only update offsets.
   void updateLayout(FragmentInfo &Info, bool Initial) {
-    uint64_t ArgsSize = 0;
     Info.CodeSize = layoutFunctionFragment(
         FF, BC, this, /*Streamer=*/nullptr, /*EmitCodeOnly=*/false,
         [&](const BinaryBasicBlock &BB, uint64_t Offset) {
@@ -369,8 +363,6 @@ class LocalBranchRelaxation {
                   C->getOperation() == MCCFIInstruction::OpEscape ||
                   C->getOperation() == MCCFIInstruction::OpRememberState ||
                   C->getOperation() == MCCFIInstruction::OpRestoreState;
-              if (C->getOperation() == MCCFIInstruction::OpGnuArgsSize)
-                ArgsSize = C->getOffset();
             }
           }
           const MCInstrDesc &Desc = BC.MII->get(Inst.getOpcode());
@@ -389,8 +381,6 @@ class LocalBranchRelaxation {
           Info.Locations[&Inst] = {Offset, Info.LastCFI};
           if (BC.MIB->isConditionalBranch(Inst)) {
             Info.Branches.emplace_back(&BB, &Inst);
-            if (HasArgs)
-              ArgsSizes[&Inst] = ArgsSize;
             const auto *TargetBB = BF.getBasicBlockForLabel(target(Inst));
             Info.AllTargetsLocal &=
                 TargetBB && TargetBB->getFragmentNum() == FF.getFragmentNum();
@@ -596,7 +586,6 @@ public:
 
   void run() {
     HasCFI = BF.hasCFI() && !(BF.isPatch() && BF.isAnonymous());
-    HasArgs = HasCFI && BF.usesGnuArgsSize();
     FragmentInfo Info;
     Info.PreserveLayout = !BF.isSimple() || BF.isPatch();
     FallThrough = fragmentMayFallThrough(FF, BC);
@@ -688,11 +677,8 @@ public:
     if (End)
       emitInstruction(BC, Jump, &S, End);
     for (const MCInst *Source : EndTrampolines) {
-      if (HasCFI) {
+      if (HasCFI)
         S.emitCFIRestoreState(Source->getLoc());
-        if (HasArgs)
-          S.emitCFIGnuArgsSize(ArgsSizes.lookup(Source));
-      }
       S.emitLabel(Labels.lookup(Source).Symbol);
       emitInstruction(BC, jump(*Source), &S);
     }

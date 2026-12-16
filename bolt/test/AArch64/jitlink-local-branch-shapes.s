@@ -36,7 +36,7 @@
 ## A zero-count taken edge to another fragment keeps its original polarity
 ## and hot fall-through. The outlined B must use the source's CFA/signed-RA
 ## row, even though the hot epilogue restores both before the fragment ends.
-## GNU_args_size is not restored by restore_state and must be emitted explicitly.
+## The outlined B has no call site, so it needs no GNU_args_size directive.
 ## dwarfdump currently prints this GNU opcode without a name on AArch64.
 # RUN: llvm-mc -filetype=obj -triple=aarch64-unknown-linux -mattr=+pauth \
 # RUN:   %t/cold.s -o %t.cold.o
@@ -67,9 +67,9 @@
 # COLD: DW_CFA_remember_state:
 # COLD: {{^ *(DW_CFA_GNU_args_size)?}}: +0
 # COLD: DW_CFA_restore_state:
-# COLD-NEXT: {{^ *(DW_CFA_GNU_args_size)?}}: +32
+# COLD-NOT: {{^ *(DW_CFA_GNU_args_size)?}}: +
 # COLD: DW_CFA_restore_state:
-# COLD-NEXT: {{^ *(DW_CFA_GNU_args_size)?}}: +16
+# COLD-NOT: {{^ *(DW_CFA_GNU_args_size)?}}: +
 # COLD: 0x[[#START + 8]]: CFA=WSP+16: reg34=1
 # COLD: 0x[[#START + 16]]: CFA=WSP+32: reg34=1
 # COLD: 0x[[#START + 24]]: CFA=WSP: reg34=1
