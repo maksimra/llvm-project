@@ -57,6 +57,10 @@ Otherwise it fills the 12-byte reserved slot with ADRP/ADD/BR. A target outside
 ADRP range is diagnosed, including in fixed-address binaries. Unused slots
 remain NOPs. This phase changes neither block sizes nor placement.
 
+With `--turn-off-stubs --no-stub-sharing`, each branch requiring a
+reservation gets its own slot. Far branches materialize their own stubs and
+direct branches still bypass materialization.
+
 For BTI binaries, `LongJmpPass` prepares known emitted branch destinations and
 fragment entries with landing pads before local relaxation. Existing BTI c/j/jc
 and implicit PACIASP/PACIBSP landing pads are retained. When a stub is actually

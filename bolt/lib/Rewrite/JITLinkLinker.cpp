@@ -12,6 +12,7 @@
 #include "bolt/Core/BinarySection.h"
 #include "bolt/Utils/CommandLineOpts.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ExecutionEngine/JITLink/ELF_riscv.h"
 #include "llvm/ExecutionEngine/JITLink/JITLink.h"
 #include "llvm/ExecutionEngine/JITLink/aarch64.h"
@@ -24,6 +25,13 @@
 #include <limits>
 
 #define DEBUG_TYPE "bolt"
+
+namespace opts {
+static llvm::cl::opt<bool> NoStubSharing(
+    "no-stub-sharing",
+    llvm::cl::desc("disable sharing of deferred AArch64 branch stubs"),
+    llvm::cl::cat(BoltCategory));
+} // namespace opts
 
 namespace llvm {
 namespace bolt {
@@ -271,6 +279,8 @@ struct JITLinkLinker::Context : jitlink::JITLinkContext {
     }
 
     DenseMap<uint64_t, SmallVector<jitlink::Symbol *, 1>> MaterializedStubs;
+    // Deduplicate BTI checks when the sharing map is disabled.
+    DenseSet<uint64_t> CheckedBTITargets;
     for (auto &Record : StubRecords) {
       for (const auto &Branch : Record.Branches) {
         jitlink::Edge &Edge = Branch.getEdge();
@@ -291,15 +301,19 @@ struct JITLinkLinker::Context : jitlink::JITLinkContext {
         if (isInt<28>(Displacement))
           continue;
 
-        auto &Stubs = MaterializedStubs[TargetAddress.getValue()];
-        auto It = llvm::find_if(llvm::reverse(Stubs), [&](const auto *Stub) {
-          return isInt<28>(int64_t(Stub->getAddress() - SourceAddress));
-        });
-        if (It != Stubs.rend()) {
-          Edge.setTarget(**It);
-          Edge.setAddend(0);
-          ++NumSharedStubs;
-          continue;
+        auto *Stubs = opts::NoStubSharing
+                          ? nullptr
+                          : &MaterializedStubs[TargetAddress.getValue()];
+        if (Stubs) {
+          auto It = llvm::find_if(llvm::reverse(*Stubs), [&](const auto *Stub) {
+            return isInt<28>(int64_t(Stub->getAddress() - SourceAddress));
+          });
+          if (It != Stubs->rend()) {
+            Edge.setTarget(**It);
+            Edge.setAddend(0);
+            ++NumSharedStubs;
+            continue;
+          }
         }
 
         const int64_t SlotDisplacement =
@@ -312,7 +326,9 @@ struct JITLinkLinker::Context : jitlink::JITLinkContext {
           return make_error<jitlink::JITLinkError>(
               "Reserved AArch64 branch stub is out of Branch26 range");
 
-        if (Linker.BC.usesBTI() && Stubs.empty())
+        if (Linker.BC.usesBTI() &&
+            (Stubs ? Stubs->empty()
+                   : CheckedBTITargets.insert(TargetAddress.getValue()).second))
           if (Error Err = ensureAArch64BTITarget(Linker.BC, CodeBlocks,
                                                  TargetAddress.getValue()))
             return Err;
@@ -321,7 +337,8 @@ struct JITLinkLinker::Context : jitlink::JITLinkContext {
                 *Record.SlotSym, Edge.getTarget(), Edge.getAddend()))
           return Err;
         ++NumShortStubs;
-        Stubs.push_back(Record.SlotSym);
+        if (Stubs)
+          Stubs->push_back(Record.SlotSym);
 
         Edge.setTarget(*Record.SlotSym);
         Edge.setAddend(0);
@@ -795,11 +812,18 @@ private:
         }
         if (isProvenDirect(*Edge, Source))
           continue;
-        auto [It, Inserted] =
-            SharedStubs.try_emplace(getAArch64StubTarget(*Edge), Stubs.size());
-        if (Inserted ||
-            !isInt<28>(int64_t(
-                Stubs[It->second].SlotSym->getAddress().getValue() - Source))) {
+        size_t StubIndex = Stubs.size();
+        if (!opts::NoStubSharing) {
+          auto [It, Inserted] =
+              SharedStubs.try_emplace(getAArch64StubTarget(*Edge), StubIndex);
+          if (!Inserted &&
+              isInt<28>(int64_t(
+                  Stubs[It->second].SlotSym->getAddress().getValue() - Source)))
+            StubIndex = It->second;
+          else
+            It->second = StubIndex;
+        }
+        if (StubIndex == Stubs.size()) {
           const uint64_t SlotOffset = Island ? Island->getSize() : 0;
           if (!isInt<28>(int64_t(IslandOffset + SlotOffset - Source)))
             return make_error<jitlink::JITLinkError>(
@@ -814,12 +838,11 @@ private:
                 Section, 0, orc::ExecutorAddr(IslandOffset), 4, 0);
           // Grow the block without allocating bytes until its size is known.
           Island->setZeroFillSize(SlotOffset + AArch64StubSize);
-          It->second = Stubs.size();
           Stubs.push_back({&G.addAnonymousSymbol(*Island, SlotOffset,
                                                  AArch64StubSize, true, true),
                            {}});
         }
-        Stubs[It->second].Branches.push_back(
+        Stubs[StubIndex].Branches.push_back(
             {Block, size_t(Edge - &*Block->edges().begin())});
       }
     }

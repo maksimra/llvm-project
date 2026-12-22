@@ -13,6 +13,8 @@
 # RUN: llvm-bolt %t.exe -o %t.near --lite=0 --turn-off-stubs \
 # RUN:   --print-stub-stats | FileCheck %s --check-prefix=NEAR
 # NEAR: BOLT-INFO: JITLink stubs: slots=0 unused=0 short-adrp=0 long-mov=0 shared=0
+# RUN: llvm-bolt %t.exe -o %t.near.unshared --lite=0 --turn-off-stubs \
+# RUN:   --no-stub-sharing --print-stub-stats | FileCheck %s --check-prefix=NEAR
 
 ## The first two branches share one forward stub. last's call and its
 ## section-end guard need no reservations.
@@ -20,6 +22,10 @@
 # RUN:   --pad-funcs-before=callee:134217984 --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=FAR
 # FAR: BOLT-INFO: JITLink stubs: slots=1 unused=0 short-adrp=1 long-mov=0 shared=1
+# RUN: llvm-bolt %t.exe -o %t.far.unshared --lite=0 --turn-off-stubs \
+# RUN:   --pad-funcs-before=callee:134217984 --no-stub-sharing --print-stub-stats \
+# RUN:   | FileCheck %s --check-prefix=UNSHARED
+# UNSHARED: BOLT-INFO: JITLink stubs: slots=2 unused=0 short-adrp=2 long-mov=0 shared=0
 
 ## Runtime objects bypass deferred relaxation. A far Branch26 in a custom
 ## runtime is rejected by the normal JITLink fixup instead of creating a stub.

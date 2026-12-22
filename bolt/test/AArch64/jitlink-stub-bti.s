@@ -56,6 +56,13 @@
 # PATCH-NEXT: bti c
 # PATCH-NEXT: mov x0, #0x2a
 # PATCH-NEXT: ret
+# RUN: llvm-bolt %t.nop -o %t.nop.unshared --turn-off-stubs --lite=0 \
+# RUN:   --skip-funcs=callee --align-functions=4 --use-gnu-stack \
+# RUN:   --custom-allocation-vma=0x40000000 --no-stub-sharing --print-stub-stats \
+# RUN:   | FileCheck %s --check-prefix=UNSHARED-STATS
+# UNSHARED-STATS: JITLink stubs: slots=3 unused=0 short-adrp=3 long-mov=0 shared=0
+# RUN: llvm-objdump -d --no-show-raw-insn --mattr=+bti \
+# RUN:   --disassemble-symbols=callee %t.nop.unshared | FileCheck %s --check-prefix=PATCH
 # RUN: not llvm-bolt %t.nop -o %t.out-of-range --turn-off-stubs --lite=0 \
 # RUN:   --skip-funcs=callee --align-functions=4 --use-gnu-stack \
 # RUN:   --custom-allocation-vma=0x1234500000 --print-stub-stats \

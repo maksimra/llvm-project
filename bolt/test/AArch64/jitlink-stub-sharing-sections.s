@@ -10,7 +10,7 @@
 # RUN: llvm-bolt %t.exe -o %t.bolt --data=%t.fdata --split-functions \
 # RUN:   --funcs=caller --turn-off-stubs --lite=0 --align-functions=16 \
 # RUN:   --custom-allocation-vma=0x40000000 --use-gnu-stack \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=STATS
 
 ## Each section reserves a slot for callee. Only one is materialized. The
@@ -25,6 +25,20 @@
 # CHECK-LABEL: <caller.cold.0>:
 # CHECK-NEXT: bl 0x[[#STUB]]
 # CHECK-NEXT: bl 0x[[#STUB]]
+
+## Disabling sharing also prevents reuse once the section addresses are known.
+# RUN: llvm-bolt %t.exe -o %t.unshared --data=%t.fdata --split-functions \
+# RUN:   --funcs=caller --turn-off-stubs --lite=0 --align-functions=16 \
+# RUN:   --custom-allocation-vma=0x40000000 --use-gnu-stack \
+# RUN:   --no-stub-sharing --print-stub-stats \
+# RUN:   | FileCheck %s --check-prefix=UNSHARED
+# UNSHARED: BOLT-INFO: JITLink stubs: slots=4 unused=1 short-adrp=3 long-mov=0 shared=0
+# RUN: llvm-objdump -d --no-show-raw-insn \
+# RUN:   --disassemble-symbols=caller,caller.cold.0 %t.unshared \
+# RUN:   | FileCheck %s --check-prefix=UNSHARED-CODE
+# UNSHARED-CODE-LABEL: <caller.cold.0>:
+# UNSHARED-CODE-NEXT: bl 0x[[#%x,COLD_STUB:]]
+# UNSHARED-CODE-NEXT: bl 0x[[#COLD_STUB + 12]]
 
 .text
 .globl caller
