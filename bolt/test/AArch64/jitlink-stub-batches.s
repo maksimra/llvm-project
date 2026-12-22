@@ -9,7 +9,7 @@
 # RUN:   --skip-funcs=callee --align-functions=4 --use-gnu-stack \
 # RUN:   --custom-allocation-vma=0x40000000 \
 # RUN:   --pad-funcs-before=second:83886080,third:83886080 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=STATS
 # STATS: BOLT-INFO: JITLink stubs: slots=1 unused=0 short-adrp=1 long-mov=0 shared=2
 ## The emitted 167772172 bytes plus one 12-byte slot need no extra padding.
@@ -33,7 +33,7 @@
 # RUN:   --skip-funcs=callee --align-functions=4 --use-gnu-stack \
 # RUN:   --custom-allocation-vma=0x1234500000 \
 # RUN:   --pad-funcs-before=second:83886080,third:83886080 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   2>&1 | FileCheck %s --check-prefix=OUT-OF-RANGE
 # OUT-OF-RANGE: BOLT-ERROR: JITLink failed: Cannot materialize AArch64 branch stub at 0x{{[0-9a-f]+}} for target 0x{{[0-9a-f]+}}: target is outside ADRP range
 

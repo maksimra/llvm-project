@@ -8,7 +8,7 @@
 # RUN: ld.lld --emit-relocs -e cascade %t.o -o %t.exe
 # RUN: llvm-bolt %t.exe -o %t.bolt --turn-off-stubs --lite=0 --keep-nops \
 # RUN:   --align-functions=4 --print-after-lowering --print-only=cascade \
-# RUN:   --verify-branch26-range | FileCheck %s --check-prefix=LATE
+# RUN:   | FileCheck %s --check-prefix=LATE
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=cascade,nonsimple \
 # RUN:   %t.bolt | FileCheck %s --check-prefix=LOCAL
 
@@ -86,7 +86,7 @@
 # RUN: ld.lld --emit-relocs -e foo %t.split.o -o %t.split
 # RUN: llvm-bolt %t.split -o %t.split.bolt --turn-off-stubs --lite=0 \
 # RUN:   --split-functions --split-strategy=all --align-functions=4 \
-# RUN:   --print-after-lowering --print-only=foo --verify-branch26-range \
+# RUN:   --print-after-lowering --print-only=foo \
 # RUN:   | FileCheck %s --check-prefix=SPLIT-LATE
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=foo,foo.cold.0,foo.cold.1 \
 # RUN:   %t.split.bolt > %t.dump

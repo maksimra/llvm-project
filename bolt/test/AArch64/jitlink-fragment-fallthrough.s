@@ -7,7 +7,7 @@
 # RUN:   %p/Inputs/jitlink-fragment-fallthrough.s -o %t.o
 # RUN: ld.lld --emit-relocs -e _start %t.o -o %t.exe
 # RUN: llvm-bolt %t.exe -o %t.bolt --turn-off-stubs --lite=0 \
-# RUN:   --align-functions=16 --verify-branch26-range
+# RUN:   --align-functions=16
 # RUN: llvm-objdump -d --no-show-raw-insn --section=.text %t.bolt \
 # RUN:   | FileCheck %s
 

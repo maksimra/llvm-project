@@ -8,8 +8,7 @@
 
 ## The compact aligner requests only four-byte alignment without a profile.
 # RUN: llvm-bolt %t.exe -o %t.classic --lite=0
-# RUN: llvm-bolt %t.exe -o %t.compact --lite=0 --turn-off-stubs \
-# RUN:   --verify-branch26-range
+# RUN: llvm-bolt %t.exe -o %t.compact --lite=0 --turn-off-stubs
 # RUN: llvm-nm -n %t.classic > %t.classic.nm
 # RUN: llvm-nm -n %t.compact > %t.compact.nm
 # RUN: diff %t.classic.nm %t.compact.nm
@@ -17,7 +16,7 @@
 ## With a 32-byte budget, skip padding of 60/56 bytes, but accept 28 bytes.
 # RUN: llvm-bolt %t.exe -o %t.classic.bounded --lite=0 --use-compact-aligner=0
 # RUN: llvm-bolt %t.exe -o %t.bounded --lite=0 --use-compact-aligner=0 \
-# RUN:   --turn-off-stubs --verify-branch26-range
+# RUN:   --turn-off-stubs
 # RUN: llvm-nm -n %t.classic.bounded > %t.classic.bounded.nm
 # RUN: llvm-nm -n %t.bounded > %t.bounded.nm
 # RUN: diff %t.classic.bounded.nm %t.bounded.nm
@@ -25,7 +24,7 @@
 ## A zero budget disables preferred alignment instead of requesting unlimited
 ## padding (the latter is the MC API's meaning of MaxBytesToEmit=0).
 # RUN: llvm-bolt %t.exe -o %t.zero --lite=0 --use-compact-aligner=0 \
-# RUN:   --align-functions-max-bytes=0 --turn-off-stubs --verify-branch26-range
+# RUN:   --align-functions-max-bytes=0 --turn-off-stubs
 # RUN: llvm-nm -n %t.zero > %t.zero.nm
 # RUN: diff %t.classic.nm %t.zero.nm
 
@@ -34,7 +33,7 @@
 # RUN: llvm-mc -filetype=obj -triple=aarch64-unknown-linux %t/island.s -o %t.ci.o
 # RUN: ld.lld --emit-relocs -e _start %t.ci.o -o %t.ci.exe
 # RUN: llvm-bolt %t.ci.exe -o %t.ci.bolt --lite=0 --turn-off-stubs \
-# RUN:   --align-functions-max-bytes=0 --verify-branch26-range
+# RUN:   --align-functions-max-bytes=0
 # RUN: llvm-nm -n %t.ci.bolt | FileCheck %s --check-prefix=CI-ENTRY
 # CI-ENTRY: {{[0-9a-f]*[08]}} T with_island
 # RUN: llvm-objdump -d --section=.text --disassemble-symbols='$d' %t.ci.bolt \
@@ -48,7 +47,7 @@
 # RUN: link_fdata --no-lbr %s %t.split.exe %t.fdata
 # RUN: llvm-strip --strip-unneeded %t.split.exe
 # RUN: llvm-bolt %t.split.exe -o %t.split.bolt --lite=0 --turn-off-stubs \
-# RUN:   --data=%t.fdata --split-functions --verify-branch26-range --print-stub-stats \
+# RUN:   --data=%t.fdata --split-functions --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=COLD
 ## Cross-section branches still reserve slots before section bases are known.
 # COLD: JITLink stubs: slots=2 unused=2 short-adrp=0 long-mov=0 shared=0

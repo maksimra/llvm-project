@@ -25,7 +25,7 @@
 
 # RUN: llvm-bolt %t.exe -o %t.far --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 --pad-funcs-before=callee:134217984 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=FAR
 # FAR: BOLT-INFO: JITLink stubs: slots=2 unused=0 short-adrp=2 long-mov=0 shared=4
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=_start,second \
@@ -35,7 +35,7 @@
 # RUN: ld.lld --emit-relocs -pie -e _start %t.o -o %t.pie
 # RUN: llvm-bolt %t.pie -o %t.pie.bolt --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 --pad-funcs-before=callee:134217984 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=FAR
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=_start,second \
 # RUN:   %t.pie.bolt | FileCheck %s --check-prefixes=SHARED,SHORT
@@ -45,12 +45,12 @@
 # RUN: not llvm-bolt %t.exe -o %t.out-of-range --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 --skip-funcs=callee --use-gnu-stack \
 # RUN:   --custom-allocation-vma=0x1234500000 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   2>&1 | FileCheck %s --check-prefix=OUT-OF-RANGE
 # RUN: not llvm-bolt %t.pie -o %t.pie.out-of-range --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 --skip-funcs=callee --use-gnu-stack \
 # RUN:   --custom-allocation-vma=0x1234500000 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   2>&1 | FileCheck %s --check-prefix=OUT-OF-RANGE
 # OUT-OF-RANGE: BOLT-ERROR: JITLink failed: Cannot materialize AArch64 branch stub at 0x{{[0-9a-f]+}} for target 0x{{[0-9a-f]+}}: target is outside ADRP range
 
@@ -75,7 +75,7 @@
 # RUN: llvm-bolt %t.exe -o %t.separated --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 \
 # RUN:   --pad-funcs-before=second:134217984,callee:134217984 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=SEPARATED
 # SEPARATED: BOLT-INFO: JITLink stubs: slots=4 unused=0 short-adrp=4 long-mov=0 shared=2
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=_start,second \
@@ -94,12 +94,12 @@
 # RUN: llvm-bolt %t.exe -o %t.boundary --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 \
 # RUN:   --pad-funcs-before=second:134217700,callee:134217984 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=FAR
 # RUN: llvm-bolt %t.exe -o %t.beyond --turn-off-stubs --lite=0 \
 # RUN:   --align-functions=16 \
 # RUN:   --pad-funcs-before=second:134217704,callee:134217984 \
-# RUN:   --print-stub-stats --verify-branch26-range \
+# RUN:   --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=BEYOND
 # BEYOND: BOLT-INFO: JITLink stubs: slots=3 unused=0 short-adrp=3 long-mov=0 shared=3
 

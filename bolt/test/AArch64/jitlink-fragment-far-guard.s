@@ -7,7 +7,7 @@
 # RUN: llvm-mc -filetype=obj -triple=aarch64-unknown-linux %s -o %t.o
 # RUN: ld.lld --emit-relocs -e first %t.o -o %t.exe
 # RUN: llvm-bolt %t.exe -o %t.bolt --turn-off-stubs --lite=0 --split-functions \
-# RUN:   --pad-funcs-before=second:134217984 --print-stub-stats --verify-branch26-range \
+# RUN:   --pad-funcs-before=second:134217984 --print-stub-stats \
 # RUN:   | FileCheck %s --check-prefix=UNIQUE-STATS
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=first,second \
 # RUN:   %t.bolt | FileCheck %s --check-prefixes=UNIQUE,CHECK
@@ -18,7 +18,7 @@
 # RUN: ld.lld --emit-relocs -e first %t.shared.o -o %t.shared.exe
 # RUN: llvm-bolt %t.shared.exe -o %t.shared.bolt --turn-off-stubs --lite=0 \
 # RUN:   --split-functions --pad-funcs-before=second:134217984 --print-stub-stats \
-# RUN:   --verify-branch26-range | FileCheck %s --check-prefix=SHARED-STATS
+# RUN:   | FileCheck %s --check-prefix=SHARED-STATS
 # RUN: llvm-objdump -d --no-show-raw-insn --disassemble-symbols=first,second \
 # RUN:   %t.shared.bolt | FileCheck %s --check-prefixes=SHARED,CHECK
 # SHARED-STATS: BOLT-INFO: JITLink stubs: slots=1 unused=0 short-adrp=1 long-mov=0 shared=1

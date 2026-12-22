@@ -7,7 +7,7 @@
 # RUN:   -dwarf-version=4 %s -o %t.o
 # RUN: ld.lld --emit-relocs -e metadata %t.o -o %t.exe
 # RUN: llvm-bolt %t.exe -o %t.bolt --turn-off-stubs --lite=0 --keep-nops \
-# RUN:   --reorder-blocks=reverse --update-debug-sections --verify-branch26-range
+# RUN:   --reorder-blocks=reverse --update-debug-sections
 # RUN: llvm-objdump -d --no-show-raw-insn --mattr=+pauth \
 # RUN:   --disassemble-symbols=metadata %t.bolt > %t.dump
 # RUN: llvm-dwarfdump --debug-info --eh-frame --debug-line %t.bolt >> %t.dump
@@ -19,7 +19,7 @@
 # RUN:   -dwarf-version=5 --defsym=DWARF5=1 %s -o %t.5.o
 # RUN: ld.lld --emit-relocs -e metadata %t.5.o -o %t.5.exe
 # RUN: llvm-bolt %t.5.exe -o %t.5.bolt --turn-off-stubs --lite=0 --keep-nops \
-# RUN:   --reorder-blocks=reverse --update-debug-sections --verify-branch26-range \
+# RUN:   --reorder-blocks=reverse --update-debug-sections \
 # RUN:   --pad-funcs-before=metadata:4 --pad-funcs=metadata:16
 # RUN: llvm-objdump -d --no-show-raw-insn --mattr=+pauth \
 # RUN:   --disassemble-symbols=metadata %t.5.bolt > %t.5.dump

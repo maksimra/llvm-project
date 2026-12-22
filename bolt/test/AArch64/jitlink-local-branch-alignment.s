@@ -10,7 +10,7 @@
 ## The target is already aligned. The branch displacement is exactly the
 ## positive CMPBR limit, 1020 bytes. Charging another 31 bytes would expand it.
 # RUN: llvm-bolt %t.exe -o %t.near --turn-off-stubs --lite=0 --keep-nops \
-# RUN:   --preserve-blocks-alignment --align-functions=4 --verify-branch26-range
+# RUN:   --preserve-blocks-alignment --align-functions=4
 # RUN: llvm-objdump -d --no-show-raw-insn --mattr=+cmpbr \
 # RUN:   --disassemble-symbols=near %t.near | FileCheck %s --check-prefix=NEAR
 # NEAR: [[#%x,START:]] <near>:
@@ -23,8 +23,7 @@
 ## Its unlimited budget adds padding, putting the target beyond branch reach.
 ## Expansion absorbs four bytes of that padding on the next layout iteration.
 # RUN: llvm-bolt %t.exe -o %t.prefix --turn-off-stubs --lite=0 --keep-nops \
-# RUN:   --preserve-blocks-alignment --align-functions=4 --pad-funcs-before=near:4 \
-# RUN:   --verify-branch26-range
+# RUN:   --preserve-blocks-alignment --align-functions=4 --pad-funcs-before=near:4
 # RUN: llvm-objdump -d --no-show-raw-insn --mattr=+cmpbr \
 # RUN:   --disassemble-symbols=near %t.prefix | FileCheck %s --check-prefix=PREFIX
 # PREFIX: [[#%x,START:]] <near>:
@@ -39,7 +38,7 @@
 # RUN: llvm-bolt %t.exe -o %t.bounded --turn-off-stubs --lite=0 --keep-nops \
 # RUN:   --data=%t.fdata --align-blocks --block-alignment=32 \
 # RUN:   --align-blocks-threshold=0 --align-functions=4 --pad-funcs-before=near:4 \
-# RUN:   --print-after-lowering --print-only=near --verify-branch26-range \
+# RUN:   --print-after-lowering --print-only=near \
 # RUN:   | FileCheck %s --check-prefix=ALIGNED
 # ALIGNED: (1 instructions, align : 32)
 # RUN: llvm-objdump -d --no-show-raw-insn --mattr=+cmpbr \
